@@ -18,9 +18,16 @@ import {
   DEFECT_TYPE_LABELS, DEFECT_TYPE_COLORS,
   DEFECT_STATUS_LABELS, DEFECT_STATUS_COLORS
 } from '../types'
+import {
+  useCoordinateSystem,
+  type NormalizedBBox,
+  type RotationAngle,
+  clampNormalizedBBox,
+} from '../utils/coordinates'
 
 const { Option } = Select
 const { TextArea } = Input
+const { Checkbox } = Form
 
 interface BBoxWithId {
   id: string
@@ -46,8 +53,8 @@ export default function ImageReview() {
   const [bboxes, setBboxes] = useState<BBoxWithId[]>([])
   const [selectedBbox, setSelectedBbox] = useState<string | null>(null)
   const [isDrawing, setIsDrawing] = useState(false)
-  const [drawStart, setDrawStart] = useState<{ x: number; y: number } | null>(null)
-  const [tempBbox, setTempBbox] = useState<{ x: number; y: number; w: number; h: number } | null>(null)
+  const [drawStartPixel, setDrawStartPixel] = useState<{ x: number; y: number } | null>(null)
+  const [tempBbox, setTempBbox] = useState<NormalizedBBox | null>(null)
   const [currentDefectType, setCurrentDefectType] = useState<DefectType>('debonding')
 
   const [reviewModalOpen, setReviewModalOpen] = useState(false)
@@ -62,9 +69,22 @@ export default function ImageReview() {
   const [showModelBoxes, setShowModelBoxes] = useState(true)
   const [showManualBoxes, setShowManualBoxes] = useState(true)
 
+  const [rotation, setRotation] = useState<RotationAngle>(0)
+
   const containerRef = useRef<HTMLDivElement>(null)
   const imgRef = useRef<HTMLImageElement>(null)
-  const [imgSize, setImgSize] = useState({ w: 0, h: 0 })
+
+  const [containerSize, setContainerSize] = useState({ w: 0, h: 0 })
+  const [naturalSize, setNaturalSize] = useState({ w: 0, h: 0 })
+
+  const coords = useCoordinateSystem(
+    naturalSize.w,
+    naturalSize.h,
+    containerSize.w,
+    containerSize.h,
+    'contain',
+    rotation
+  )
 
   const loadImageData = useCallback(async (id: number) => {
     setLoading(true)
@@ -76,12 +96,18 @@ export default function ImageReview() {
 
       if (data.detections) {
         data.detections.forEach((det: ModelDetection) => {
-          allBoxes.push({
-            id: `det_${det.id}`,
+          const clamped = clampNormalizedBBox({
             x: det.bbox_x,
             y: det.bbox_y,
             width: det.bbox_width,
             height: det.bbox_height,
+          })
+          allBoxes.push({
+            id: `det_${det.id}`,
+            x: clamped.x,
+            y: clamped.y,
+            width: clamped.width,
+            height: clamped.height,
             defectType: det.defect_type,
             source: 'model',
             sourceId: det.id,
@@ -95,12 +121,18 @@ export default function ImageReview() {
       if (data.reviews) {
         data.reviews.forEach((rev: ReviewLabel) => {
           if (rev.bbox_x !== undefined && rev.is_manual_annotation) {
-            allBoxes.push({
-              id: `rev_${rev.id}`,
+            const clamped = clampNormalizedBBox({
               x: rev.bbox_x,
               y: rev.bbox_y,
               width: rev.bbox_width!,
               height: rev.bbox_height!,
+            })
+            allBoxes.push({
+              id: `rev_${rev.id}`,
+              x: clamped.x,
+              y: clamped.y,
+              width: clamped.width,
+              height: clamped.height,
               defectType: rev.defect_type,
               source: 'manual',
               sourceId: rev.id,
@@ -121,42 +153,62 @@ export default function ImageReview() {
     if (imageId) loadImageData(imageId)
   }, [imageId, loadImageData])
 
+  useEffect(() => {
+    if (!containerRef.current) return
+    const el = containerRef.current
+    const updateSize = () => {
+      setContainerSize({ w: el.clientWidth, h: el.clientHeight })
+    }
+    updateSize()
+    const ro = new ResizeObserver(updateSize)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+
   const handleImgLoad = () => {
     if (imgRef.current) {
-      setImgSize({ w: imgRef.current.clientWidth, h: imgRef.current.clientHeight })
+      setNaturalSize({
+        w: imgRef.current.naturalWidth,
+        h: imgRef.current.naturalHeight,
+      })
+      setContainerSize({
+        w: imgRef.current.clientWidth || containerRef.current?.clientWidth || 0,
+        h: imgRef.current.clientHeight || containerRef.current?.clientHeight || 0,
+      })
+    }
+  }
+
+  const toContainerPixels = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!containerRef.current) return { x: 0, y: 0 }
+    const rect = containerRef.current.getBoundingClientRect()
+    return {
+      x: e.clientX - rect.left,
+      y: e.clientY - rect.top,
     }
   }
 
   const handleMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
     if (!isDrawing || !containerRef.current) return
-    const rect = containerRef.current.getBoundingClientRect()
-    const x = (e.clientX - rect.left) / rect.width
-    const y = (e.clientY - rect.top) / rect.height
-    setDrawStart({ x, y })
-    setTempBbox({ x, y, w: 0, h: 0 })
+    const p = toContainerPixels(e)
+    setDrawStartPixel(p)
+    setTempBbox({ x: 0, y: 0, width: 0, height: 0 })
   }
 
   const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!isDrawing || !drawStart || !containerRef.current) return
-    const rect = containerRef.current.getBoundingClientRect()
-    const x = (e.clientX - rect.left) / rect.width
-    const y = (e.clientY - rect.top) / rect.height
-    setTempBbox({
-      x: Math.min(drawStart.x, x),
-      y: Math.min(drawStart.y, y),
-      w: Math.abs(x - drawStart.x),
-      h: Math.abs(y - drawStart.y),
-    })
+    if (!isDrawing || !drawStartPixel || !containerRef.current || !coords.hasValidSize) return
+    const p = toContainerPixels(e)
+    const nb = coords.pixelBBoxToNormalized(drawStartPixel.x, drawStartPixel.y, p.x, p.y)
+    setTempBbox(nb)
   }
 
   const handleMouseUp = async () => {
     if (!isDrawing || !tempBbox) {
-      setDrawStart(null)
+      setDrawStartPixel(null)
       setTempBbox(null)
       return
     }
 
-    if (tempBbox.w > 0.01 && tempBbox.h > 0.01) {
+    if (tempBbox.width > 0.01 && tempBbox.height > 0.01) {
       try {
         const result = await apiClient.createReview({
           image_id: imageId,
@@ -166,8 +218,8 @@ export default function ImageReview() {
           overrides_detection: false,
           bbox_x: tempBbox.x,
           bbox_y: tempBbox.y,
-          bbox_width: tempBbox.w,
-          bbox_height: tempBbox.h,
+          bbox_width: tempBbox.width,
+          bbox_height: tempBbox.height,
           reviewer_name: '标注员',
         })
         message.success('已添加人工标注')
@@ -178,7 +230,7 @@ export default function ImageReview() {
     }
 
     setIsDrawing(false)
-    setDrawStart(null)
+    setDrawStartPixel(null)
     setTempBbox(null)
   }
 
@@ -313,15 +365,35 @@ export default function ImageReview() {
   const getBboxStyle = (bbox: BBoxWithId) => {
     const isSelected = selectedBbox === bbox.id
     const color = DEFECT_TYPE_COLORS[bbox.defectType]
+    const style = coords.bboxToStyle({
+      x: bbox.x,
+      y: bbox.y,
+      width: bbox.width,
+      height: bbox.height,
+    })
     return {
-      left: `${bbox.x * 100}%`,
-      top: `${bbox.y * 100}%`,
-      width: `${bbox.width * 100}%`,
-      height: `${bbox.height * 100}%`,
+      ...style,
+      position: 'absolute' as const,
       border: `3px solid ${color}`,
       background: isSelected ? `${color}33` : 'transparent',
       boxShadow: isSelected ? `0 0 12px ${color}` : 'none',
       zIndex: isSelected ? 20 : 10,
+      cursor: 'pointer',
+      borderRadius: 2,
+      transition: 'all 0.15s',
+    }
+  }
+
+  const getTempBboxStyle = () => {
+    if (!tempBbox) return {}
+    const color = DEFECT_TYPE_COLORS[currentDefectType]
+    const style = coords.bboxToStyle(tempBbox)
+    return {
+      ...style,
+      position: 'absolute' as const,
+      border: `3px dashed ${color}`,
+      background: `${color}22`,
+      zIndex: 30,
     }
   }
 
@@ -329,6 +401,10 @@ export default function ImageReview() {
     (b.source === 'model' && showModelBoxes) ||
     (b.source === 'manual' && showManualBoxes)
   )
+
+  const cycleRotation = () => {
+    setRotation(r => (((r + 90) % 360) as RotationAngle))
+  }
 
   if (loading) {
     return <div style={{ textAlign: 'center', padding: 100 }}><Spin size="large" /></div>
@@ -359,8 +435,14 @@ export default function ImageReview() {
               imageData.inference_status === 'failed' ? '失败' :
               imageData.inference_status === 'processing' ? '进行中' : '待处理'}
           </Tag>
+          {rotation !== 0 && (
+            <Tag color="blue" style={{ marginLeft: 8 }}>旋转: {rotation}°</Tag>
+          )}
         </div>
         <Space>
+          <Button icon={<ReloadOutlined />} onClick={cycleRotation}>
+            旋转 ({rotation}°)
+          </Button>
           <Button icon={<ReloadOutlined />} onClick={() => loadImageData(imageId)}>刷新</Button>
           <Button icon={<PlayCircleOutlined />} onClick={() => setRunModalOpen(true)}>
             运行推理
@@ -414,6 +496,10 @@ export default function ImageReview() {
                 borderRadius: 4,
                 overflow: 'hidden',
                 userSelect: 'none',
+                display: 'flex',
+                justifyContent: 'center',
+                alignItems: 'center',
+                minHeight: 300,
               }}
               onMouseDown={handleMouseDown}
               onMouseMove={handleMouseMove}
@@ -425,7 +511,15 @@ export default function ImageReview() {
                 src={apiClient.getImageRawUrl(imageId)}
                 alt={imageData.original_filename}
                 onLoad={handleImgLoad}
-                style={{ width: '100%', display: 'block', cursor: isDrawing ? 'crosshair' : 'default' }}
+                style={{
+                  display: 'block',
+                  maxWidth: '100%',
+                  maxHeight: '70vh',
+                  objectFit: 'contain',
+                  cursor: isDrawing ? 'crosshair' : 'default',
+                  transform: `rotate(${rotation}deg)`,
+                  transition: 'transform 0.2s',
+                }}
                 draggable={false}
               />
 
@@ -433,13 +527,7 @@ export default function ImageReview() {
                 <div
                   key={bbox.id}
                   onClick={(e) => { e.stopPropagation(); setSelectedBbox(bbox.id) }}
-                  style={{
-                    position: 'absolute',
-                    cursor: 'pointer',
-                    ...getBboxStyle(bbox),
-                    borderRadius: 2,
-                    transition: 'all 0.15s',
-                  }}
+                  style={getBboxStyle(bbox)}
                 >
                   <div style={{
                     position: 'absolute',
@@ -476,17 +564,8 @@ export default function ImageReview() {
                 </div>
               ))}
 
-              {tempBbox && (
-                <div style={{
-                  position: 'absolute',
-                  left: `${tempBbox.x * 100}%`,
-                  top: `${tempBbox.y * 100}%`,
-                  width: `${tempBbox.w * 100}%`,
-                  height: `${tempBbox.h * 100}%`,
-                  border: `3px dashed ${DEFECT_TYPE_COLORS[currentDefectType]}`,
-                  background: `${DEFECT_TYPE_COLORS[currentDefectType]}22`,
-                  zIndex: 30,
-                }} />
+              {tempBbox && tempBbox.width > 0.001 && tempBbox.height > 0.001 && (
+                <div style={getTempBboxStyle()} />
               )}
             </div>
 
@@ -503,6 +582,11 @@ export default function ImageReview() {
                 <Checkbox checked={showManualBoxes} onChange={e => setShowManualBoxes(e.target.checked)}>人工</Checkbox>
               </Space>
             </div>
+            {coords.geometry && (
+              <div style={{ marginTop: 8, fontSize: 11, color: '#999' }}>
+                原图: {naturalSize.w}×{naturalSize.h}px · 渲染: {Math.round(coords.geometry.renderedWidth)}×{Math.round(coords.geometry.renderedHeight)}px · 偏移: ({Math.round(coords.geometry.offsetX)},{Math.round(coords.geometry.offsetY)})px
+              </div>
+            )}
           </Card>
         </Col>
 
@@ -560,7 +644,7 @@ export default function ImageReview() {
                             <span style={{ marginLeft: 12 }}>热异常: {bbox.thermalScore?.toFixed(1)}</span>
                           )}
                           <span style={{ marginLeft: 12 }}>
-                            位置: {(bbox.x * 100).toFixed(0)}%,{(bbox.y * 100).toFixed(0)}%
+                            位置: ({(bbox.x * 100).toFixed(0)}%,{(bbox.y * 100).toFixed(0)}%) 尺寸: {(bbox.width * 100).toFixed(0)}%×{(bbox.height * 100).toFixed(0)}%
                           </span>
                         </div>
                         {isSelected && (
@@ -610,12 +694,13 @@ export default function ImageReview() {
               <Descriptions.Item label="尺寸">
                 {imageData.image_width && imageData.image_height
                   ? `${imageData.image_width} x ${imageData.image_height}`
-                  : '-'}
+                  : naturalSize.w ? `${naturalSize.w} x ${naturalSize.h}` : '-'}
               </Descriptions.Item>
               <Descriptions.Item label="文件大小">
                 {imageData.file_size ? `${(imageData.file_size / 1024).toFixed(1)} KB` : '-'}
               </Descriptions.Item>
               <Descriptions.Item label="序号">#{imageData.seq_number + 1}</Descriptions.Item>
+              <Descriptions.Item label="旋转">{rotation}°</Descriptions.Item>
             </Descriptions>
           </Card>
         </Col>
@@ -718,5 +803,3 @@ export default function ImageReview() {
     </div>
   )
 }
-
-const { Checkbox } = Form

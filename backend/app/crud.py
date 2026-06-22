@@ -3,10 +3,11 @@ from sqlalchemy import select, func, update, and_, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from app.models import (
-    Turbine, Blade, InspectionBatch, ImageAsset,
-    ModelDetection, ReviewLabel, DefectType, DefectStatus, InferenceStatus
+    Turbine, Blade, InspectionBatch, ImageAsset, ModelDetection, ReviewLabel,
+    DefectType, DefectStatus, InferenceStatus
 )
 from app import schemas
+from app.services.inference_model import result_parser
 
 
 class CRUDOperations:
@@ -206,7 +207,15 @@ class CRUDOperations:
     
     @staticmethod
     async def create_detection(db: AsyncSession, obj_in: schemas.ModelDetectionCreate) -> ModelDetection:
-        db_obj = ModelDetection(**obj_in.model_dump())
+        data = obj_in.model_dump()
+        for key in ("bbox_x", "bbox_y", "bbox_width", "bbox_height"):
+            if data.get(key) is None:
+                data[key] = 0 if "width" not in key and "height" not in key else 0.005
+        clamped = result_parser.clamp_bbox(
+            data["bbox_x"], data["bbox_y"], data["bbox_width"], data["bbox_height"]
+        )
+        data["bbox_x"], data["bbox_y"], data["bbox_width"], data["bbox_height"] = clamped
+        db_obj = ModelDetection(**data)
         db.add(db_obj)
         await db.flush()
         await db.refresh(db_obj)
@@ -230,7 +239,13 @@ class CRUDOperations:
     
     @staticmethod
     async def create_review_label(db: AsyncSession, obj_in: schemas.ReviewLabelCreate) -> ReviewLabel:
-        db_obj = ReviewLabel(**obj_in.model_dump())
+        data = obj_in.model_dump()
+        if data.get("bbox_x") is not None and data.get("bbox_y") is not None:
+            bw = data.get("bbox_width") or 0.01
+            bh = data.get("bbox_height") or 0.01
+            clamped = result_parser.clamp_bbox(data["bbox_x"], data["bbox_y"], bw, bh)
+            data["bbox_x"], data["bbox_y"], data["bbox_width"], data["bbox_height"] = clamped
+        db_obj = ReviewLabel(**data)
         db.add(db_obj)
         await db.flush()
         await db.refresh(db_obj)
@@ -243,6 +258,15 @@ class CRUDOperations:
         obj_in: schemas.ReviewLabelUpdate
     ) -> Optional[ReviewLabel]:
         update_data = obj_in.model_dump(exclude_unset=True)
+        if any(k in update_data for k in ("bbox_x", "bbox_y", "bbox_width", "bbox_height")):
+            existing = await CRUDOperations.get_review_label(db, review_id)
+            curr_x = update_data.get("bbox_x", existing.bbox_x if existing else 0)
+            curr_y = update_data.get("bbox_y", existing.bbox_y if existing else 0)
+            curr_w = update_data.get("bbox_width", existing.bbox_width if existing else 0.01)
+            curr_h = update_data.get("bbox_height", existing.bbox_height if existing else 0.01)
+            if curr_x is not None and curr_y is not None:
+                clamped = result_parser.clamp_bbox(curr_x, curr_y, curr_w or 0.01, curr_h or 0.01)
+                update_data["bbox_x"], update_data["bbox_y"], update_data["bbox_width"], update_data["bbox_height"] = clamped
         if update_data:
             await db.execute(
                 update(ReviewLabel)

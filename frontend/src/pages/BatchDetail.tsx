@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useMemo } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import {
   Card, Row, Col, Descriptions, Tag, Button, Space, Tabs, List, Image,
@@ -11,11 +11,16 @@ import {
 } from '@ant-design/icons'
 import dayjs from 'dayjs'
 import { apiClient } from '../api/client'
-import type { InspectionBatch, ImageAsset, Blade, InferenceStatus } from '../types'
+import type { InspectionBatch, ImageAsset, Blade, InferenceStatus, ModelDetection, ReviewLabel, DefectType } from '../types'
 import type { UploadFile } from 'antd'
+import { getThumbnailBBoxStyle, clampNormalizedBBox, type NormalizedBBox } from '../utils/coordinates'
+import { DEFECT_TYPE_COLORS, DEFECT_STATUS_COLORS } from '../types'
 
 const { Option } = Select
 const { TabPane } = Tabs
+
+const THUMB_WIDTH = 140
+const THUMB_HEIGHT = 100
 
 const statusIconMap: Record<InferenceStatus, any> = {
   pending: <ExclamationCircleOutlined style={{ color: '#fa8c16' }} />,
@@ -31,6 +36,52 @@ const statusLabelMap: Record<InferenceStatus, string> = {
   failed: '失败',
 }
 
+interface ThumbBBox {
+  bbox: NormalizedBBox
+  defectType: DefectType
+  source: 'model' | 'manual'
+  isConfirmed: boolean
+}
+
+function collectImageBBoxes(img: ImageAsset): ThumbBBox[] {
+  const result: ThumbBBox[] = []
+  if (img.detections && img.detections.length > 0) {
+    img.detections.forEach((det: ModelDetection) => {
+      const clamped = clampNormalizedBBox({
+        x: det.bbox_x,
+        y: det.bbox_y,
+        width: det.bbox_width,
+        height: det.bbox_height,
+      })
+      result.push({
+        bbox: clamped,
+        defectType: det.defect_type,
+        source: 'model',
+        isConfirmed: !!det.review_label && det.review_label.defect_status === 'confirmed_defect',
+      })
+    })
+  }
+  if (img.reviews && img.reviews.length > 0) {
+    img.reviews.forEach((rev: ReviewLabel) => {
+      if (rev.bbox_x !== undefined && rev.is_manual_annotation) {
+        const clamped = clampNormalizedBBox({
+          x: rev.bbox_x,
+          y: rev.bbox_y,
+          width: rev.bbox_width!,
+          height: rev.bbox_height!,
+        })
+        result.push({
+          bbox: clamped,
+          defectType: rev.defect_type,
+          source: 'manual',
+          isConfirmed: rev.defect_status === 'confirmed_defect',
+        })
+      }
+    })
+  }
+  return result
+}
+
 export default function BatchDetail() {
   const { id } = useParams()
   const navigate = useNavigate()
@@ -43,6 +94,7 @@ export default function BatchDetail() {
   const [uploadFiles, setUploadFiles] = useState<UploadFile[]>([])
   const [uploading, setUploading] = useState(false)
   const [uploadForm] = Form.useForm()
+  const [showBBoxes, setShowBBoxes] = useState(true)
 
   useEffect(() => {
     if (id) loadData(Number(id))
@@ -108,6 +160,35 @@ export default function BatchDetail() {
     }
   }
 
+  const renderThumbnailBBoxes = (img: ImageAsset) => {
+    if (!showBBoxes) return null
+    const bboxes = collectImageBBoxes(img)
+    if (bboxes.length === 0) return null
+
+    return (
+      <>
+        {bboxes.map((b, i) => {
+          const style = getThumbnailBBoxStyle(b.bbox, THUMB_WIDTH, THUMB_HEIGHT, img.image_width || 800, img.image_height || 600)
+          const color = DEFECT_TYPE_COLORS[b.defectType] || '#f5222d'
+          return (
+            <div
+              key={i}
+              style={{
+                position: 'absolute',
+                ...style,
+                border: `2px solid ${color}`,
+                background: b.isConfirmed ? `${color}44` : `${color}22`,
+                boxShadow: b.source === 'manual' ? `0 0 4px ${color}` : undefined,
+                borderRadius: 2,
+                pointerEvents: 'none',
+              }}
+            />
+          )
+        })}
+      </>
+    )
+  }
+
   const renderBladeUnfoldedView = (bladeId: number) => {
     const bladeImages = images
       .filter(img => img.blade_id === bladeId)
@@ -116,6 +197,9 @@ export default function BatchDetail() {
     if (bladeImages.length === 0) {
       return <Empty description="该叶片暂无巡检图片" style={{ padding: 48 }} />
     }
+
+    const totalDefects = bladeImages.reduce((acc, img) => acc + (img.detections?.length || 0), 0)
+    const totalReviewed = bladeImages.reduce((acc, img) => acc + (img.reviews?.length || 0), 0)
 
     const statusCounts: Record<InferenceStatus, number> = {
       pending: bladeImages.filter(i => i.inference_status === 'pending').length,
@@ -141,19 +225,26 @@ export default function BatchDetail() {
           </Col>
           <Col span={6}>
             <Card size="small" style={{ textAlign: 'center' }}>
-              <div style={{ fontSize: 20, fontWeight: 600, color: '#fa8c16' }}>{statusCounts.pending}</div>
-              <div style={{ fontSize: 12, color: '#666' }}>待处理</div>
+              <div style={{ fontSize: 20, fontWeight: 600, color: '#f5222d' }}>{totalDefects}</div>
+              <div style={{ fontSize: 12, color: '#666' }}>缺陷检测</div>
             </Card>
           </Col>
           <Col span={6}>
             <Card size="small" style={{ textAlign: 'center' }}>
-              <div style={{ fontSize: 20, fontWeight: 600, color: '#f5222d' }}>{statusCounts.failed}</div>
-              <div style={{ fontSize: 12, color: '#666' }}>失败</div>
+              <div style={{ fontSize: 20, fontWeight: 600, color: '#fa8c16' }}>{totalReviewed}</div>
+              <div style={{ fontSize: 12, color: '#666' }}>已复核</div>
             </Card>
           </Col>
         </Row>
 
-        <Divider orientation="left" style={{ margin: '8px 0 16px' }}>叶片展开图 ({bladeImages.length} 张)</Divider>
+        <Divider orientation="left" style={{ margin: '8px 0 16px' }}>
+          <Space>
+            <span>叶片展开图 ({bladeImages.length} 张)</span>
+            <Tag.CheckableTag checked={showBBoxes} onChange={setShowBBoxes}>
+              {showBBoxes ? '隐藏' : '显示'}标注框
+            </Tag.CheckableTag>
+          </Space>
+        </Divider>
 
         <div style={{
           display: 'flex',
@@ -167,15 +258,29 @@ export default function BatchDetail() {
           {bladeImages.map(img => {
             const hasDefects = (img.detections?.length || 0) > 0
             const hasReviews = (img.reviews?.length || 0) > 0
+            const hasConfirmedDefect = img.detections?.some(d => d.review_label?.defect_status === 'confirmed_defect') ||
+              img.reviews?.some(r => r.defect_status === 'confirmed_defect')
+            const hasFalsePositive = img.detections?.some(d => d.review_label?.defect_status === 'false_positive')
+            const hasNeedsReshoot = img.reviews?.some(r => r.defect_status === 'needs_reshoot')
+
+            let borderColor = '#d9d9d9'
+            if (hasConfirmedDefect) borderColor = '#f5222d'
+            else if (hasNeedsReshoot) borderColor = '#fa8c16'
+            else if (hasFalsePositive) borderColor = '#8c8c8c'
+            else if (hasDefects) borderColor = '#ff7a45'
+            else if (hasReviews) borderColor = '#52c41a'
+
             return (
               <Tooltip
                 key={img.id}
                 title={
-                  <div>
-                    <div>{img.original_filename}</div>
+                  <div style={{ fontSize: 12 }}>
+                    <div style={{ fontWeight: 600, marginBottom: 4 }}>{img.original_filename}</div>
                     <div>推理状态: {statusLabelMap[img.inference_status]}</div>
                     <div>检测缺陷: {img.detections?.length || 0}</div>
                     <div>已复核: {img.reviews?.length || 0}</div>
+                    <div>原尺寸: {img.image_width || '?'} × {img.image_height || '?'}</div>
+                    <div style={{ marginTop: 4, color: '#ffccc7' }}>点击进入标注页</div>
                   </div>
                 }
               >
@@ -183,9 +288,9 @@ export default function BatchDetail() {
                   onClick={() => navigate(`/review?imageId=${img.id}`)}
                   style={{
                     position: 'relative',
-                    width: 140,
-                    height: 100,
-                    border: `2px solid ${hasDefects ? '#f5222d' : hasReviews ? '#52c41a' : '#d9d9d9'}`,
+                    width: THUMB_WIDTH,
+                    height: THUMB_HEIGHT,
+                    border: `2px solid ${borderColor}`,
                     borderRadius: 4,
                     overflow: 'hidden',
                     cursor: 'pointer',
@@ -217,11 +322,17 @@ export default function BatchDetail() {
                   <img
                     src={apiClient.getImageThumbUrl(img.id)}
                     alt={img.original_filename}
-                    style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                    style={{
+                      width: '100%',
+                      height: '100%',
+                      objectFit: 'cover',
+                      display: 'block',
+                    }}
                     onError={(e) => {
                       (e.target as HTMLImageElement).src = 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="140" height="100"><rect fill="%23f0f0f0" width="140" height="100"/><text fill="%23999" x="70" y="50" text-anchor="middle" font-size="12">No Preview</text></svg>'
                     }}
                   />
+                  {renderThumbnailBBoxes(img)}
                   <div style={{
                     position: 'absolute', bottom: 0, left: 0, right: 0,
                     background: 'rgba(0,0,0,0.6)', color: '#fff',

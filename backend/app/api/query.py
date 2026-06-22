@@ -58,9 +58,24 @@ async def query_defects(
                 if turbine:
                     item["turbine"] = schemas.Turbine.model_validate(turbine).model_dump()
         if review.detection:
-            det = schemas.ModelDetection.model_validate(review.detection).model_dump()
-            del det["review_label"]
-            item["detection"] = det
+            det = review.detection
+            item["detection"] = {
+                "id": det.id,
+                "image_id": det.image_id,
+                "defect_type": det.defect_type.value if det.defect_type else None,
+                "confidence": det.confidence,
+                "bbox_x": det.bbox_x,
+                "bbox_y": det.bbox_y,
+                "bbox_width": det.bbox_width,
+                "bbox_height": det.bbox_height,
+                "thermal_anomaly_score": det.thermal_anomaly_score,
+                "max_temperature": det.max_temperature,
+                "min_temperature": det.min_temperature,
+                "avg_temperature": det.avg_temperature,
+                "model_version": det.model_version,
+                "inference_time_ms": det.inference_time_ms,
+                "created_at": det.created_at,
+            }
         result_items.append(item)
     
     return {

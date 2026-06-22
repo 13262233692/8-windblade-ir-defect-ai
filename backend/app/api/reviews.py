@@ -198,7 +198,7 @@ async def batch_perform_review(
     return results
 
 
-@router.post("/override-detection", response_model=schemas.ReviewLabel)
+@router.post("/override-detection", response_model=schemas.ReviewLabel, status_code=201)
 async def override_with_manual_annotation(
     detection_id: int,
     obj_in: schemas.ReviewLabelCreate,

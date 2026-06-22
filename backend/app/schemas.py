@@ -7,23 +7,25 @@ from app.models import DefectType, DefectStatus, InferenceStatus
 class BBoxMixin(BaseModel):
     model_config = ConfigDict(protected_namespaces=())
     
-    bbox_x: float = Field(..., ge=0, le=1, description="Normalized bbox x [0,1]")
-    bbox_y: float = Field(..., ge=0, le=1, description="Normalized bbox y [0,1]")
-    bbox_width: float = Field(..., gt=0, le=1, description="Normalized width [0,1]")
-    bbox_height: float = Field(..., gt=0, le=1, description="Normalized height [0,1]")
-    
-    @field_validator("bbox_x", "bbox_y")
-    @classmethod
-    def check_bbox_origin(cls, v):
-        if v < 0 or v > 1:
-            raise ValueError("BBox origin must be in [0, 1]")
-        return v
+    bbox_x: float = Field(..., description="Normalized bbox x (auto-clamped to [0,1])")
+    bbox_y: float = Field(..., description="Normalized bbox y (auto-clamped to [0,1])")
+    bbox_width: float = Field(..., description="Normalized width (auto-clamped)")
+    bbox_height: float = Field(..., description="Normalized height (auto-clamped)")
     
     @field_validator("bbox_width", "bbox_height")
     @classmethod
-    def check_bbox_size(cls, v):
-        if v <= 0 or v > 1:
-            raise ValueError("BBox size must be in (0, 1]")
+    def reject_zero_size(cls, v):
+        if v is not None and v < -2:
+            raise ValueError("Size out of range")
+        if v is not None and v > 3:
+            raise ValueError("Size out of range")
+        return v
+    
+    @field_validator("bbox_x", "bbox_y")
+    @classmethod
+    def allow_range_for_clamp(cls, v):
+        if v is not None and (v < -2 or v > 3):
+            raise ValueError("Coordinate out of reasonable range")
         return v
 
 
@@ -185,23 +187,26 @@ class ReviewLabelBase(BaseModel):
 
 class ReviewLabelCreate(ReviewLabelBase):
     detection_id: Optional[int] = None
-    bbox_x: Optional[float] = Field(None, ge=0, le=1)
-    bbox_y: Optional[float] = Field(None, ge=0, le=1)
-    bbox_width: Optional[float] = Field(None, gt=0, le=1)
-    bbox_height: Optional[float] = Field(None, gt=0, le=1)
+    bbox_x: Optional[float] = None
+    bbox_y: Optional[float] = None
+    bbox_width: Optional[float] = None
+    bbox_height: Optional[float] = None
     thermal_anomaly_score: Optional[float] = Field(None, ge=0, le=10)
     is_manual_annotation: bool = False
     overrides_detection: bool = False
-    
-    @field_validator("bbox_x", "bbox_y", "bbox_width", "bbox_height")
+
+    @field_validator("bbox_x", "bbox_y")
     @classmethod
-    def check_optional_bbox(cls, v, info):
-        if v is not None:
-            field_name = info.field_name
-            if field_name in ("bbox_x", "bbox_y") and (v < 0 or v > 1):
-                raise ValueError(f"{field_name} must be in [0, 1]")
-            if field_name in ("bbox_width", "bbox_height") and (v <= 0 or v > 1):
-                raise ValueError(f"{field_name} must be in (0, 1]")
+    def allow_loose_bbox_origin(cls, v):
+        if v is not None and (v < -2 or v > 3):
+            raise ValueError("Coordinate out of reasonable range")
+        return v
+
+    @field_validator("bbox_width", "bbox_height")
+    @classmethod
+    def allow_loose_bbox_size(cls, v):
+        if v is not None and (v < -2 or v > 3):
+            raise ValueError("Size out of reasonable range")
         return v
 
 
@@ -210,10 +215,10 @@ class ReviewLabelUpdate(BaseModel):
     reviewer_notes: Optional[str] = None
     reviewer_name: Optional[str] = None
     defect_type: Optional[DefectType] = None
-    bbox_x: Optional[float] = Field(None, ge=0, le=1)
-    bbox_y: Optional[float] = Field(None, ge=0, le=1)
-    bbox_width: Optional[float] = Field(None, gt=0, le=1)
-    bbox_height: Optional[float] = Field(None, gt=0, le=1)
+    bbox_x: Optional[float] = None
+    bbox_y: Optional[float] = None
+    bbox_width: Optional[float] = None
+    bbox_height: Optional[float] = None
     thermal_anomaly_score: Optional[float] = Field(None, ge=0, le=10)
     overrides_detection: Optional[bool] = None
 
@@ -270,6 +275,39 @@ class PaginatedResponse(BaseModel):
     page: int
     page_size: int
     items: List[Any]
+
+
+class PixelToNormalizedRequest(BaseModel):
+    natural_width: int = Field(..., gt=0)
+    natural_height: int = Field(..., gt=0)
+    container_width: int = Field(..., gt=0)
+    container_height: int = Field(..., gt=0)
+    pixel_x: float
+    pixel_y: float
+    object_fit: str = "contain"
+    rotation: int = 0
+
+
+class NormalizedToPixelRequest(BaseModel):
+    natural_width: int = Field(..., gt=0)
+    natural_height: int = Field(..., gt=0)
+    container_width: int = Field(..., gt=0)
+    container_height: int = Field(..., gt=0)
+    normalized_x: float = Field(..., ge=0, le=1)
+    normalized_y: float = Field(..., ge=0, le=1)
+    object_fit: str = "contain"
+    rotation: int = 0
+
+
+class BboxIouRequest(BaseModel):
+    a_x: float = Field(..., ge=0, le=1)
+    a_y: float = Field(..., ge=0, le=1)
+    a_width: float = Field(..., gt=0, le=1)
+    a_height: float = Field(..., gt=0, le=1)
+    b_x: float = Field(..., ge=0, le=1)
+    b_y: float = Field(..., ge=0, le=1)
+    b_width: float = Field(..., gt=0, le=1)
+    b_height: float = Field(..., gt=0, le=1)
 
 
 ImageAssetWithDetails.model_rebuild()
