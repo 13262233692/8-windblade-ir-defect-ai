@@ -52,6 +52,67 @@ class InferenceStatus(str, enum.Enum):
     FAILED = "failed"
 
 
+class ReshootTaskStatus(str, enum.Enum):
+    OPEN = "open"
+    IN_PROGRESS = "in_progress"
+    COMPLETED = "completed"
+    CANCELLED = "cancelled"
+
+
+class ReshootSeverity(str, enum.Enum):
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+    CRITICAL = "critical"
+
+
+class ReshootTask(Base):
+    __tablename__ = "reshoot_tasks"
+
+    id = Column(Integer, primary_key=True, index=True)
+    task_code = Column(String(50), unique=True, nullable=False, index=True)
+    review_label_id = Column(Integer, ForeignKey("review_labels.id"), nullable=False, index=True)
+    image_asset_id = Column(Integer, ForeignKey("image_assets.id"), nullable=False, index=True)
+    blade_id = Column(Integer, ForeignKey("blades.id"), nullable=False, index=True)
+    turbine_id = Column(Integer, ForeignKey("turbines.id"), nullable=False, index=True)
+
+    defect_type = Column(Enum(DefectType), nullable=False, index=True)
+    severity = Column(Enum(ReshootSeverity), default=ReshootSeverity.MEDIUM, index=True)
+    task_status = Column(Enum(ReshootTaskStatus), default=ReshootTaskStatus.OPEN, index=True)
+
+    bbox_x = Column(Float)
+    bbox_y = Column(Float)
+    bbox_width = Column(Float)
+    bbox_height = Column(Float)
+    thermal_anomaly_score = Column(Float)
+    suggested_camera_angle = Column(Float)
+    suggested_focal_length = Column(String(50))
+    flight_altitude_meters = Column(Float)
+    thermal_position_hint = Column(String(200))
+
+    deadline = Column(DateTime, nullable=False)
+    assigned_to = Column(String(100))
+    priority = Column(Integer, default=5)
+    notes = Column(Text)
+    closed_at = Column(DateTime)
+    closed_by = Column(String(100))
+    closure_notes = Column(Text)
+
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    review_label = relationship("ReviewLabel")
+    image_asset = relationship("ImageAsset")
+    blade = relationship("Blade")
+    turbine = relationship("Turbine")
+
+    __table_args__ = (
+        Index("ix_reshoot_turbine_blade", "turbine_id", "blade_id"),
+        Index("ix_reshoot_severity_status", "severity", "task_status"),
+        Index("ix_reshoot_review_status", "review_label_id", "task_status"),
+    )
+
+
 class Turbine(Base):
     __tablename__ = "turbines"
     

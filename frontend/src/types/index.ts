@@ -165,3 +165,85 @@ export interface OverviewStats {
     by_status: Record<DefectStatus, number>
   }
 }
+
+export type ReshootTaskStatus = 'open' | 'in_progress' | 'completed' | 'cancelled'
+export type ReshootSeverity = 'low' | 'medium' | 'high' | 'critical'
+
+export const RESHOOT_STATUS_LABELS: Record<ReshootTaskStatus, string> = {
+  open: '待执行',
+  in_progress: '进行中',
+  completed: '已完成',
+  cancelled: '已取消',
+}
+
+export const RESHOOT_STATUS_COLORS: Record<ReshootTaskStatus, string> = {
+  open: 'orange',
+  in_progress: 'blue',
+  completed: 'green',
+  cancelled: 'default',
+}
+
+export const RESHOOT_SEVERITY_LABELS: Record<ReshootSeverity, string> = {
+  low: '低',
+  medium: '中',
+  high: '高',
+  critical: '致命',
+}
+
+export const RESHOOT_SEVERITY_COLORS: Record<ReshootSeverity, string> = {
+  low: '#52c41a',
+  medium: '#faad14',
+  high: '#fa8c16',
+  critical: '#f5222d',
+}
+
+export interface ReshootTask {
+  id: number
+  task_code: string
+  review_label_id: number
+  image_asset_id: number
+  blade_id: number
+  turbine_id: number
+  defect_type: DefectType
+  severity: ReshootSeverity
+  task_status: ReshootTaskStatus
+  bbox_x?: number
+  bbox_y?: number
+  bbox_width?: number
+  bbox_height?: number
+  thermal_anomaly_score?: number
+  suggested_camera_angle?: number
+  suggested_focal_length?: string
+  flight_altitude_meters?: number
+  thermal_position_hint?: string
+  deadline: string
+  assigned_to?: string
+  priority: number
+  notes?: string
+  closed_at?: string
+  closed_by?: string
+  closure_notes?: string
+  created_at: string
+  updated_at: string
+  turbine?: Turbine
+  blade?: Blade
+  image_asset?: ImageAsset
+  review_label?: ReviewLabel
+}
+
+export interface ReshootDispatchResult {
+  tasks_created: number
+  tasks_skipped_existing: number
+  tasks_skipped_invalid: number
+  task_ids: number[]
+}
+
+export interface ReshootStats {
+  total: number
+  open: number
+  in_progress: number
+  completed: number
+  cancelled: number
+  overdue: number
+  by_severity: Record<ReshootSeverity, number>
+}

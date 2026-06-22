@@ -5,7 +5,7 @@ from fastapi.staticfiles import StaticFiles
 from app.config import get_settings
 from app.database import init_db
 from app.services.inference_queue import inference_queue
-from app.api import turbines, batches, images, inference, reviews, query
+from app.api import turbines, batches, images, inference, reviews, query, reshoot
 import os
 
 settings = get_settings()
@@ -56,6 +56,7 @@ app.include_router(images.router)
 app.include_router(inference.router)
 app.include_router(reviews.router)
 app.include_router(query.router)
+app.include_router(reshoot.router)
 
 
 @app.get("/")

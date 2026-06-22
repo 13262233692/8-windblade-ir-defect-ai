@@ -1,4 +1,4 @@
-import { Layout, Menu, theme, Badge } from 'antd'
+import { Layout, Menu, theme } from 'antd'
 import { Outlet, useNavigate, useLocation } from 'react-router-dom'
 import {
   DashboardOutlined,
@@ -6,6 +6,7 @@ import {
   CheckCircleOutlined,
   SearchOutlined,
   ThunderboltOutlined,
+  CameraOutlined,
 } from '@ant-design/icons'
 
 const { Header, Sider, Content } = Layout
@@ -20,6 +21,7 @@ export default function MainLayout() {
     { key: '/batches', icon: <FileImageOutlined />, label: '巡检批次' },
     { key: '/review', icon: <CheckCircleOutlined />, label: '人工复核' },
     { key: '/query', icon: <SearchOutlined />, label: '缺陷查询' },
+    { key: '/reshoot-tasks', icon: <CameraOutlined />, label: '复拍任务' },
   ]
 
   const selectedKey = menuItems.find(

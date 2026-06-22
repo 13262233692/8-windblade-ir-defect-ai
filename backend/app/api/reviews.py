@@ -46,6 +46,17 @@ async def create_review_label(
             obj_in.bbox_x, obj_in.bbox_y, obj_in.bbox_width, obj_in.bbox_height = clamped
     
     review = await crud.create_review_label(db, obj_in)
+    await db.flush()
+    await db.refresh(review)
+
+    if review.defect_status == DefectStatus.NEEDS_RESHOOT:
+        try:
+            review_full = await crud.get_review_label_with_image(db, review.id)
+            if review_full:
+                await crud.create_reshoot_task(db, review_full)
+        except Exception:
+            pass
+
     await db.commit()
     await db.refresh(review)
     return review
@@ -69,6 +80,8 @@ async def update_review_label(
     if not existing:
         raise HTTPException(status_code=404, detail="Review label not found")
     
+    old_defect_status = existing.defect_status
+    
     update_data = obj_in.model_dump(exclude_unset=True)
     bbox_fields = ["bbox_x", "bbox_y", "bbox_width", "bbox_height"]
     if any(f in update_data for f in bbox_fields):
@@ -84,6 +97,27 @@ async def update_review_label(
                 update_data["bbox_x"], update_data["bbox_y"], update_data["bbox_width"], update_data["bbox_height"] = clamped
     
     updated = await crud.update_review_label(db, review_id, schemas.ReviewLabelUpdate(**update_data))
+    await db.flush()
+
+    if updated:
+        old_was_reshoot = old_defect_status == DefectStatus.NEEDS_RESHOOT
+        new_is_reshoot = updated.defect_status == DefectStatus.NEEDS_RESHOOT
+        reviewer = update_data.get("reviewer_name") or "system"
+        notes = update_data.get("reviewer_notes")
+
+        if old_was_reshoot and not new_is_reshoot:
+            await crud.cancel_reshoots_for_review(
+                db, review_id, closed_by=reviewer, closure_notes=notes
+            )
+
+        if not old_was_reshoot and new_is_reshoot:
+            try:
+                review_full = await crud.get_review_label_with_image(db, review_id)
+                if review_full:
+                    await crud.create_reshoot_task(db, review_full)
+            except Exception:
+                pass
+
     await db.commit()
     return updated
 
@@ -110,6 +144,8 @@ async def confirm_defect(
     if not existing:
         raise HTTPException(status_code=404, detail="Review label not found")
     
+    old_defect_status = existing.defect_status
+    
     update_data = schemas.ReviewLabelUpdate(
         defect_status=DefectStatus.CONFIRMED_DEFECT,
         reviewer_name=reviewer_name,
@@ -117,6 +153,13 @@ async def confirm_defect(
         overrides_detection=True
     )
     updated = await crud.update_review_label(db, review_id, update_data)
+    await db.flush()
+
+    if old_defect_status == DefectStatus.NEEDS_RESHOOT and updated:
+        await crud.cancel_reshoots_for_review(
+            db, review_id, closed_by=reviewer_name, closure_notes=reviewer_notes
+        )
+
     await db.commit()
     return updated
 
@@ -132,6 +175,8 @@ async def mark_false_positive(
     if not existing:
         raise HTTPException(status_code=404, detail="Review label not found")
     
+    old_defect_status = existing.defect_status
+    
     update_data = schemas.ReviewLabelUpdate(
         defect_status=DefectStatus.FALSE_POSITIVE,
         reviewer_name=reviewer_name,
@@ -139,6 +184,13 @@ async def mark_false_positive(
         overrides_detection=True
     )
     updated = await crud.update_review_label(db, review_id, update_data)
+    await db.flush()
+
+    if old_defect_status == DefectStatus.NEEDS_RESHOOT and updated:
+        await crud.cancel_reshoots_for_review(
+            db, review_id, closed_by=reviewer_name, closure_notes=reviewer_notes
+        )
+
     await db.commit()
     return updated
 
@@ -154,12 +206,24 @@ async def mark_needs_reshoot(
     if not existing:
         raise HTTPException(status_code=404, detail="Review label not found")
     
+    old_defect_status = existing.defect_status
+    
     update_data = schemas.ReviewLabelUpdate(
         defect_status=DefectStatus.NEEDS_RESHOOT,
         reviewer_name=reviewer_name,
         reviewer_notes=reviewer_notes
     )
     updated = await crud.update_review_label(db, review_id, update_data)
+    await db.flush()
+
+    if updated and old_defect_status != DefectStatus.NEEDS_RESHOOT:
+        try:
+            review_full = await crud.get_review_label_with_image(db, review_id)
+            if review_full:
+                await crud.create_reshoot_task(db, review_full)
+        except Exception:
+            pass
+
     await db.commit()
     return updated
 
@@ -183,13 +247,34 @@ async def batch_perform_review(
                 results["failed"].append({"review_id": review_id, "reason": "Not found"})
                 continue
             
+            old_defect_status = existing.defect_status
+            
             update_data = schemas.ReviewLabelUpdate(
                 defect_status=status,
                 reviewer_name=reviewer_name,
                 reviewer_notes=notes,
                 overrides_detection=True
             )
-            await crud.update_review_label(db, review_id, update_data)
+            updated = await crud.update_review_label(db, review_id, update_data)
+            await db.flush()
+
+            if updated:
+                old_was_reshoot = old_defect_status == DefectStatus.NEEDS_RESHOOT
+                new_is_reshoot = updated.defect_status == DefectStatus.NEEDS_RESHOOT
+
+                if old_was_reshoot and not new_is_reshoot:
+                    await crud.cancel_reshoots_for_review(
+                        db, review_id, closed_by=reviewer_name, closure_notes=notes
+                    )
+
+                if not old_was_reshoot and new_is_reshoot:
+                    try:
+                        review_full = await crud.get_review_label_with_image(db, review_id)
+                        if review_full:
+                            await crud.create_reshoot_task(db, review_full)
+                    except Exception:
+                        pass
+
             results["updated"].append(review_id)
         except Exception as e:
             results["failed"].append({"review_id": review_id, "reason": str(e)})
@@ -212,8 +297,31 @@ async def override_with_manual_annotation(
     obj_in.image_id = detection.image_id
     obj_in.overrides_detection = True
     obj_in.is_manual_annotation = True
-    
+
+    old_existing = await crud.get_review_label_by_detection(db, detection_id)
+    old_was_reshoot = (
+        old_existing.defect_status == DefectStatus.NEEDS_RESHOOT if old_existing else False
+    )
+
     review = await crud.create_review_label(db, obj_in)
+    await db.flush()
+    await db.refresh(review)
+
+    if old_was_reshoot:
+        for rev in (old_existing, review):
+            if rev and rev.id:
+                await crud.cancel_reshoots_for_review(
+                    db, rev.id, closed_by=obj_in.reviewer_name or "system"
+                )
+
+    if review.defect_status == DefectStatus.NEEDS_RESHOOT:
+        try:
+            review_full = await crud.get_review_label_with_image(db, review.id)
+            if review_full:
+                await crud.create_reshoot_task(db, review_full)
+        except Exception:
+            pass
+
     await db.commit()
     await db.refresh(review)
     return review

@@ -149,4 +149,46 @@ export const apiClient = {
 
   getStatsByTurbine: (limit = 20) =>
     api.get('/query/stats/by-turbine', { params: { limit } }).then(r => r.data),
+
+  listReshootTasks: (params: {
+    turbine_id?: number
+    blade_id?: number
+    task_status?: string
+    severity?: string
+    defect_type?: string
+    assigned_to?: string
+    only_overdue?: boolean
+    page?: number
+    page_size?: number
+  } = {}) =>
+    api.get('/reshoot/tasks', { params }).then(r => r.data as PaginatedResponse<any>),
+
+  getReshootTask: (id: number) =>
+    api.get(`/reshoot/tasks/${id}`).then(r => r.data),
+
+  dispatchReshootTasks: (data: {
+    turbine_id?: number
+    blade_id?: number
+    min_severity?: string
+    min_thermal_score?: number
+    defect_type?: string
+    auto_assign_to?: string
+    deadline_days?: number
+  }) =>
+    api.post('/reshoot/dispatch', data).then(r => r.data),
+
+  createReshootFromReview: (reviewLabelId: number, data: any = {}) =>
+    api.post('/reshoot/tasks/from-review', { ...data, review_label_id: reviewLabelId }).then(r => r.data),
+
+  updateReshootTask: (id: number, data: any) =>
+    api.patch(`/reshoot/tasks/${id}`, data).then(r => r.data),
+
+  completeReshootTask: (id: number, closedBy: string, closureNotes?: string) =>
+    api.post(`/reshoot/tasks/${id}/complete`, { closed_by: closedBy, closure_notes: closureNotes }).then(r => r.data),
+
+  cancelReshootTask: (id: number, closedBy: string, closureNotes?: string) =>
+    api.post(`/reshoot/tasks/${id}/cancel`, { closed_by: closedBy, closure_notes: closureNotes }).then(r => r.data),
+
+  getReshootStats: (turbineId?: number, bladeId?: number) =>
+    api.get('/reshoot/stats/summary', { params: { turbine_id: turbineId, blade_id: bladeId } }).then(r => r.data),
 }
